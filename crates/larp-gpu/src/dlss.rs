@@ -348,7 +348,8 @@ const DLSS_MV_LOW_RES: i32 = 1 << 1;
 const DLSS_MV_JITTERED: i32 = 1 << 2;
 const DLSS_DEPTH_INVERTED: i32 = 1 << 3;
 const DLSS_AUTO_EXPOSURE: i32 = 1 << 6;
-/// `NVSDK_NGX_DLSS_Hint_Render_Preset_M`: the preset requested by default.
+/// `NVSDK_NGX_DLSS_Hint_Render_Preset_K`: clean transformer default for Quality/Balanced.
+const PRESET_K: u32 = 11;
 const PRESET_M: u32 = 13;
 
 /// `NVSDK_NGX_SUCCEED`.
@@ -890,8 +891,9 @@ fn probe(allocate: GetParams, destroy: DestroyParams) -> Option<Layout> {
     None
 }
 
-/// The preset asked (`LARP_DLSS_PRESET`: a letter or the number), else M.
+/// The preset asked (`LARP_DLSS_PRESET`: a letter or the number), else K.
 fn preset() -> u32 {
+    let _ = PRESET_M;
     match std::env::var("LARP_DLSS_PRESET") {
         Ok(v) => {
             let v = v.trim();
@@ -899,11 +901,11 @@ fn preset() -> u32 {
                 Ok(n) => n,
                 Err(_) => match v.to_ascii_uppercase().as_bytes() {
                     [c @ b'A'..=b'O'] => u32::from(c - b'A') + 1,
-                    _ => PRESET_M,
+                    _ => PRESET_K,
                 },
             }
         }
-        Err(_) => PRESET_M,
+        Err(_) => PRESET_K,
     }
 }
 

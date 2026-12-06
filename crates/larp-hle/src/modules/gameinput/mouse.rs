@@ -9,8 +9,6 @@
 //!   auto release on focus loss, `F10` menu open, or `Alt+Tab`
 //! - In gamepad-only mode, hide the OS cursor only over the client area while
 //!   the game window is foreground; keep title-bar and resize cursors visible
-//! - While captured, the OS cursor is centre-locked (`ClipCursor` 1×1) so relative
-//!   Raw Input look does not stall at the window edges (#1063)
 //! - On the world map the mouse is let go and drives the map (`crate::mapmouse`:
 //!   click = waypoint, drag = pan, wheel = zoom); it is taken back when the map closes.
 //!   With `LARP_MAP_MOUSE=wheel` it stays captured there (no cursor): the wheel
@@ -2410,31 +2408,23 @@ fn clear_raw_input_hwnd(hwnd: usize) -> bool {
     }
 }
 
-/// Pins the OS cursor to a 1×1 clip at the client centre while captured.
-/// Full-client `ClipCursor` lets the pointer ride the edges and stalls relative
-/// Raw Input deltas; centre-lock matches Darner/FPS relative-mouse behaviour (#1063).
+/// Confines the OS cursor to the full client area while captured (reverted from
+/// 1x1 centre-lock #1084 to avoid stuck-cursor regressions while keeping #2772).
 #[cfg(windows)]
 fn clip_cursor_to_client_center(hwnd: windows_sys::Win32::Foundation::HWND) {
     use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
-    use windows_sys::Win32::UI::WindowsAndMessaging::{ClipCursor, GetClientRect, SetCursorPos};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{ClipCursor, GetClientRect};
     unsafe {
         let mut rc = RECT::default();
         if GetClientRect(hwnd, &mut rc) == 0 {
             return;
         }
-        let mut center = POINT {
-            x: (rc.left + rc.right) / 2,
-            y: (rc.top + rc.bottom) / 2,
-        };
-        ClientToScreen(hwnd, &mut center);
-        let _ = SetCursorPos(center.x, center.y);
-        let clip = RECT {
-            left: center.x,
-            top: center.y,
-            right: center.x + 1,
-            bottom: center.y + 1,
-        };
+        let mut tl = POINT { x: rc.left, y: rc.top };
+        let mut br = POINT { x: rc.right, y: rc.bottom };
+        ClientToScreen(hwnd, &mut tl);
+        ClientToScreen(hwnd, &mut br);
+        let clip = RECT { left: tl.x, top: tl.y, right: br.x, bottom: br.y };
         ClipCursor(&clip);
     }
 }
@@ -2468,7 +2458,7 @@ pub fn set_capture(hwnd: windows_sys::Win32::Foundation::HWND, capture: bool) ->
             }
             tracing::debug!(
                 hwnd = format_args!("{hwnd:p}"),
-                "mouse: captured for camera look (centre-locked)"
+                "mouse: captured for camera look"
             );
         } else if prev_hwnd != target {
             os_clip_center(hwnd);

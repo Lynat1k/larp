@@ -1913,7 +1913,7 @@ fn default_vehicle_auto_center() -> AutoCenterMode {
         .or_else(|_| std::env::var("DARNER_VEHICLE_AUTO_CENTER"))
         .ok()
         .and_then(|v| AutoCenterMode::parse(&v))
-        .unwrap_or(AutoCenterMode::On)
+        .unwrap_or(AutoCenterMode::Off)
 }
 
 fn default_controls_ini_text(keyboard_driving: bool) -> String {
@@ -3111,22 +3111,16 @@ fn eval_buttons(
     // there too: the wheel's "next panel" prompt is RB (Q), which the radio key would
     // otherwise turn into D-pad Left, so Tab + Q could not switch panels on a bike or in a car.
     let in_vehicle = driving && !lb_key_held(cfg, keys, mb);
-    // At the wheel Shift / Ctrl lean, and the configurable handbrake key (default
-    // Space) acts as Xbox A handbrake instead of its on-foot binding — yielding
-    // back to its on-foot binding (Xbox X) in Cinematic Camera so holding Space
-    // enables/disables Auto Drive as prompted on screen.
-    // In Cinematic Camera and the title's other non-gameplay vehicle cameras
-    // (body / mod shop menus) Shift / Ctrl keep their on-foot bindings too, so
-    // Classic PC Ctrl is B (back / exit) there (#3227, #3449; from #3247 by guhttps).
-    let lean_key = is_lean_key;
-    let lean_active = driving && !cinematic;
-    let handbrake_active = lean_active && cfg.handbrake_vk != 0;
+    // At the wheel the configurable handbrake key (default Space) acts as
+    // Xbox A handbrake instead of its on-foot binding — yielding back to its
+    // on-foot binding (Xbox X) in Cinematic Camera; Shift/Ctrl keep their bound
+    // actions (e.g. LS = horn/nitro on Shift, B = back/close phone on Ctrl).
+    let handbrake_active = driving && !cinematic && cfg.handbrake_vk != 0;
     let mut buttons = cfg
         .buttons
         .iter()
         .filter(|&&(vk, _)| {
-            !(lean_active && lean_key(vk))
-                && !(handbrake_active && vk == cfg.handbrake_vk)
+            !(handbrake_active && vk == cfg.handbrake_vk)
                 // Horn / radio keys do that, not their on-foot action, at the wheel.
                 && !(in_vehicle
                     && (cfg.horn_vks.contains(&vk)
@@ -3222,9 +3216,8 @@ fn apply_driving_overrides(
         if !radial_wheel_active && (mb & MB_LEFT) != 0 {
             *buttons |= RIGHT_SHOULDER;
         }
-        // Lean only with the gameplay camera; in a non-gameplay one the move keys
-        // keep the left stick (menu up / down) and Shift / Ctrl their bindings.
-        *left_y = on(0x10) - on(0x11);
+        // Keep Shift/Ctrl on their bound actions instead of lean.
+        *left_y = 0.0;
     }
 }
 
@@ -4574,14 +4567,14 @@ mod tests {
     }
 
     #[test]
-    fn driving_preserves_gas_brake_and_motorcycle_lean() {
+    fn driving_preserves_gas_brake_and_shift_binding() {
         let cfg = default_bindings();
         let keys = [ks(b'W'), ks(0xA0)];
         let mut buttons = eval_buttons(&cfg, &keys, 0, true, false, false);
         let (mut lt, mut rt, mut ly) = (0.0, 0.0, 0.0);
         apply_driving_overrides(&cfg, &keys, 0, false, false, &mut buttons, &mut lt, &mut rt, &mut ly);
-        assert_eq!((lt, rt, ly), (0.0, 1.0, 1.0));
-        assert_eq!(buttons & A, 0, "Shift lean should suppress on-foot A binding");
+        assert_eq!((lt, rt, ly), (0.0, 1.0, 0.0));
+        assert_ne!(buttons & A, 0, "Shift should keep its bound action while driving");
     }
 
     #[test]

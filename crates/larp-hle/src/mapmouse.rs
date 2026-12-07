@@ -125,9 +125,14 @@ static LOGGED_ACTIVE: AtomicBool = AtomicBool::new(false);
 static LOGGED_DRAG: AtomicBool = AtomicBool::new(false);
 static LOGGED_ZOOM: AtomicBool = AtomicBool::new(false);
 
-/// The Windows cursor over the window, as a share of its client area.
+/// The Windows cursor over the window, as a share of its full client area
+/// (used by camera raycast drag and wheel zoom pivot).
 static CURSOR_NX: AtomicU32 = AtomicU32::new(0x3f00_0000);
 static CURSOR_NY: AtomicU32 = AtomicU32::new(0x3f00_0000);
+/// The Windows cursor mapped to the centered 16:9 UI stage (used by
+/// `MAP_SET_CURSOR_NORM`, where the title draws its map cursor on ultrawide).
+static CURSOR_UI_NX: AtomicU32 = AtomicU32::new(0x3f00_0000);
+static CURSOR_UI_NY: AtomicU32 = AtomicU32::new(0x3f00_0000);
 /// The mouse has moved on the open map: the map's cursor follows it.
 static CURSOR_ACTIVE: AtomicBool = AtomicBool::new(false);
 static WHEEL_DELTA: AtomicI32 = AtomicI32::new(0);
@@ -210,6 +215,30 @@ fn cursor_norm() -> [f32; 2] {
         f32::from_bits(CURSOR_NX.load(Ordering::Relaxed)),
         f32::from_bits(CURSOR_NY.load(Ordering::Relaxed)),
     ]
+}
+
+fn cursor_ui_norm() -> [f32; 2] {
+    [
+        f32::from_bits(CURSOR_UI_NX.load(Ordering::Relaxed)),
+        f32::from_bits(CURSOR_UI_NY.load(Ordering::Relaxed)),
+    ]
+}
+
+/// Map client pixels to the centered 16:9 UI area where the title renders the
+/// world map cursor (identical to full-client `[0..1]` on 16:9 displays).
+fn ui_norm_in_rect(x: i32, y: i32, w: i32, h: i32) -> Option<[f32; 2]> {
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let (wf, hf) = (w as f32, h as f32);
+    let ui_w = wf.min(hf * 16.0 / 9.0);
+    let ui_h = hf.min(wf * 9.0 / 16.0);
+    let ox = (wf - ui_w) * 0.5;
+    let oy = (hf - ui_h) * 0.5;
+    Some([
+        ((x as f32 - ox) / ui_w).clamp(0.0, 1.0),
+        ((y as f32 - oy) / ui_h).clamp(0.0, 1.0),
+    ])
 }
 
 // ---------------------------------------------------------------------------
@@ -365,7 +394,7 @@ unsafe extern "C" fn map_center_cursor_before(regs: *mut Regs) {
     if base == 0 || !ptr_ok(regs.rcx) || !ptr_ok(regs.rdx) {
         return;
     }
-    let norm = cursor_norm();
+    let norm = cursor_ui_norm();
     // SAFETY: `rdx` points to the call's `[f32; 4]` cursor buffer on the stack.
     unsafe {
         (regs.rdx as *mut [f32; 2]).write_unaligned(norm);
@@ -571,7 +600,7 @@ unsafe extern "C" fn map_cam_returned(rax: u64, slot: *mut u64) {
                 ensure_map_cursor_ready(base, handler);
                 // Keeps the cursor from locking onto a blip or pulling the map toward it.
                 ((rax + 0x48b) as *mut u8).write(2);
-                let norm = cursor_norm();
+                let norm = cursor_ui_norm();
                 type SetCursorNormFn = unsafe extern "C" fn(u64, *const [f32; 2]);
                 type SetCursorActiveFn = unsafe extern "C" fn(u64, u8);
                 let set_norm: SetCursorNormFn = std::mem::transmute(base + MAP_SET_CURSOR_NORM);
@@ -757,14 +786,19 @@ impl Ui {
     }
 }
 
-fn client_norm(hwnd: HWND, x: i32, y: i32) -> Option<[f32; 2]> {
+fn client_norms(hwnd: HWND, x: i32, y: i32) -> Option<([f32; 2], [f32; 2])> {
     let mut rect = RECT::default();
     // SAFETY: a plain query on a live window.
     if unsafe { wm::GetClientRect(hwnd, &mut rect) } == 0 {
         return None;
     }
     let (w, h) = (rect.right - rect.left, rect.bottom - rect.top);
-    (w > 0 && h > 0).then(|| [(x as f32 / w as f32).clamp(0.0, 1.0), (y as f32 / h as f32).clamp(0.0, 1.0)])
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let full = [(x as f32 / w as f32).clamp(0.0, 1.0), (y as f32 / h as f32).clamp(0.0, 1.0)];
+    let ui = ui_norm_in_rect(x, y, w, h).unwrap_or(full);
+    Some((full, ui))
 }
 
 fn queue_drag(dx: i32, dy: i32, prev_norm: [f32; 2], cur_norm: [f32; 2]) {
@@ -799,11 +833,13 @@ pub(crate) fn on_message(hwnd: HWND, message: u32, wparam: usize, lparam: isize)
     let now = now_us();
     match message {
         wm::WM_MOUSEMOVE => {
-            let Some(norm) = client_norm(hwnd, x, y) else {
+            let Some((norm, ui_norm)) = client_norms(hwnd, x, y) else {
                 return;
             };
             CURSOR_NX.store(norm[0].to_bits(), Ordering::Relaxed);
             CURSOR_NY.store(norm[1].to_bits(), Ordering::Relaxed);
+            CURSOR_UI_NX.store(ui_norm[0].to_bits(), Ordering::Relaxed);
+            CURSOR_UI_NY.store(ui_norm[1].to_bits(), Ordering::Relaxed);
             CURSOR_ACTIVE.store(true, Ordering::Relaxed);
             if let Some((dx, dy, prev_norm)) = ui.moved(x, y, norm)
                 && (dx != 0 || dy != 0)
@@ -812,9 +848,11 @@ pub(crate) fn on_message(hwnd: HWND, message: u32, wparam: usize, lparam: isize)
             }
         }
         wm::WM_LBUTTONDOWN | wm::WM_MBUTTONDOWN => {
-            let norm = client_norm(hwnd, x, y).unwrap_or_else(cursor_norm);
+            let (norm, ui_norm) = client_norms(hwnd, x, y).unwrap_or_else(|| (cursor_norm(), cursor_ui_norm()));
             CURSOR_NX.store(norm[0].to_bits(), Ordering::Relaxed);
             CURSOR_NY.store(norm[1].to_bits(), Ordering::Relaxed);
+            CURSOR_UI_NX.store(ui_norm[0].to_bits(), Ordering::Relaxed);
+            CURSOR_UI_NY.store(ui_norm[1].to_bits(), Ordering::Relaxed);
             CURSOR_ACTIVE.store(true, Ordering::Relaxed);
             let held = Some(Held {
                 origin: (x, y),
@@ -1021,6 +1059,26 @@ mod tests {
         assert_eq!(map_stage_to_output([1920.0, 1080.0], (7680, 2160), (5120, 1440)), [2560.0, 720.0]);
         assert_eq!(map_stage_to_output([0.0, 0.0], (7680, 2160), (5120, 1440)), [1280.0, 0.0]);
         assert_eq!(map_stage_to_output([3840.0, 2160.0], (7680, 2160), (5120, 1440)), [3840.0, 1440.0]);
+    }
+
+    #[test]
+    fn ui_norm_matches_centered_16_9_on_ultrawide() {
+        // 16:9 display: identical to full client area.
+        assert_eq!(ui_norm_in_rect(0, 0, 2560, 1440), Some([0.0, 0.0]));
+        assert_eq!(ui_norm_in_rect(1280, 720, 2560, 1440), Some([0.5, 0.5]));
+        assert_eq!(ui_norm_in_rect(2560, 1440, 2560, 1440), Some([1.0, 1.0]));
+        // 21:9 (3440x1440): 16:9 UI sits at x in [440..3000], width 2560.
+        assert_eq!(ui_norm_in_rect(440, 0, 3440, 1440), Some([0.0, 0.0]));
+        assert_eq!(ui_norm_in_rect(1080, 360, 3440, 1440), Some([0.25, 0.25]));
+        assert_eq!(ui_norm_in_rect(1720, 720, 3440, 1440), Some([0.5, 0.5]));
+        assert_eq!(ui_norm_in_rect(2360, 1080, 3440, 1440), Some([0.75, 0.75]));
+        assert_eq!(ui_norm_in_rect(3000, 1440, 3440, 1440), Some([1.0, 1.0]));
+        assert_eq!(ui_norm_in_rect(0, 720, 3440, 1440), Some([0.0, 0.5]));
+        assert_eq!(ui_norm_in_rect(3440, 720, 3440, 1440), Some([1.0, 0.5]));
+        // 32:9 (5120x1440): 16:9 UI sits at x in [1280..3840], width 2560.
+        assert_eq!(ui_norm_in_rect(1280, 0, 5120, 1440), Some([0.0, 0.0]));
+        assert_eq!(ui_norm_in_rect(2560, 720, 5120, 1440), Some([0.5, 0.5]));
+        assert_eq!(ui_norm_in_rect(3840, 1440, 5120, 1440), Some([1.0, 1.0]));
     }
 
     #[test]

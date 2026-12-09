@@ -4029,11 +4029,11 @@ mod tests {
             let (mut lt, mut rt, mut ly) = (0.0, 0.0, 0.25);
             apply_driving_overrides(&b, &[ks(vk)], 0, false, true, &mut buttons, &mut lt, &mut rt, &mut ly);
             assert_eq!(ly, 0.25, "no lean in a non-gameplay camera");
-            // With the gameplay camera Ctrl still only leans.
+            // Custom build: Ctrl/Shift keep their bound actions at the wheel too (no lean override).
             let mut buttons = eval_buttons(&b, &[ks(vk)], 0, true, false, false);
-            assert_eq!(buttons, 0);
+            assert_eq!(buttons, B);
             apply_driving_overrides(&b, &[ks(vk)], 0, false, false, &mut buttons, &mut lt, &mut rt, &mut ly);
-            assert_eq!(ly, -1.0);
+            assert_eq!(ly, 0.0);
         }
         assert_eq!(eval_buttons(&b, &[ks(0xA0)], 0, true, true, false), LEFT_STICK);
     }

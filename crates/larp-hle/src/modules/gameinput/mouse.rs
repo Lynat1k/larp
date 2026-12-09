@@ -3157,7 +3157,7 @@ static WHEEL_PHONE: Mutex<WheelPhone> = Mutex::new(WheelPhone { up_was_held: fal
 /// phone's B prompt, shown as Ctrl in Classic PC, did nothing (#4559). While
 /// the phone is open (`phone_open`), a held lean key bound to B presses B and
 /// no longer leans.
-fn apply_wheel_phone_back(cfg: &Bindings, keys: &[KeyState], phone_open: bool, buttons: &mut u32, left_y: &mut f32) {
+fn apply_wheel_phone_back(cfg: &Bindings, keys: &[KeyState], phone_open: bool, buttons: &mut u32, _left_y: &mut f32) {
     if !phone_open {
         return;
     }
@@ -3167,9 +3167,6 @@ fn apply_wheel_phone_back(cfg: &Bindings, keys: &[KeyState], phone_open: bool, b
     if (shift_b && shift) || (ctrl_b && ctrl) {
         *buttons |= B;
     }
-    // Shift leans forward, Ctrl back (`apply_driving_overrides`), unless it is B now.
-    let lean = |held: bool, is_b: bool| if held && !is_b { 1.0 } else { 0.0 };
-    *left_y = lean(shift, shift_b) - lean(ctrl, ctrl_b);
 }
 
 /// The generic key (Shift 0x10 / Ctrl 0x11) of a lean key, either side.
@@ -3843,17 +3840,17 @@ mod tests {
             let (mut lt, mut rt, mut ly) = (0.0, 0.0, 0.25);
             apply_driving_overrides(&b, &[ks(vk)], 0, false, true, &mut buttons, &mut lt, &mut rt, &mut ly);
             assert_eq!(ly, 0.25, "no lean in a non-gameplay camera");
-            // With the gameplay camera Ctrl still only leans.
+            // Custom build: Ctrl/Shift keep their bound actions at the wheel too (no lean override).
             let mut buttons = eval_buttons(&b, &[ks(vk)], 0, true, false, false);
-            assert_eq!(buttons, 0);
+            assert_eq!(buttons, B);
             apply_driving_overrides(&b, &[ks(vk)], 0, false, false, &mut buttons, &mut lt, &mut rt, &mut ly);
-            assert_eq!(ly, -1.0);
+            assert_eq!(ly, 0.0);
         }
         assert_eq!(eval_buttons(&b, &[ks(0xA0)], 0, true, true, false), LEFT_STICK);
     }
 
-    /// #4559: the phone's back / put-away prompt is B, Ctrl in Classic PC,
-    /// but at the wheel Ctrl only leaned.
+    /// #4559: the phone's back / put-away prompt is B, Ctrl in Classic PC.
+    /// In our custom build Shift/Ctrl keep their bound actions (LS/B) at the wheel.
     #[test]
     fn wheel_phone_ctrl_presses_b_only_while_the_phone_is_open() {
         let b = build_bindings(&preset_entries(Profile::Classic));
@@ -3865,13 +3862,11 @@ mod tests {
             apply_wheel_phone_back(&b, keys, open, &mut buttons, &mut ly);
             (buttons, ly)
         };
-        // Phone closed: Ctrl leans back, as before.
-        assert_eq!(run(false, &ctrl), (0, -1.0));
-        // Phone open: Ctrl is B and does not lean; Shift still leans forward.
+        assert_eq!(run(false, &ctrl), (B, 0.0));
         assert_eq!(run(true, &ctrl), (B, 0.0));
-        assert_eq!(run(true, &[ks(0xA0)]), (0, 1.0));
-        assert_eq!(run(true, &[ks(0xA0), ks(0xA3)]), (B, 1.0));
-        // Modern PC: B is R and Ctrl is L3, so Ctrl keeps leaning.
+        assert_eq!(run(true, &[ks(0xA0)]), (LEFT_STICK, 0.0));
+        assert_eq!(run(true, &[ks(0xA0), ks(0xA3)]), (LEFT_STICK | B, 0.0));
+        // Modern PC: B is R and Ctrl is L3, so apply_wheel_phone_back alone leaves ly untouched.
         let m = build_bindings(&HashMap::new());
         let (mut buttons, mut ly) = (0u32, -1.0f32);
         apply_wheel_phone_back(&m, &ctrl, true, &mut buttons, &mut ly);
